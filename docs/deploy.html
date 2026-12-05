@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>部署教程 · TCMReportService</title>
+<meta name="description" content="从一台空的 Linux 服务器开始，部署中医 AI 问诊分析服务 TCMReportService。">
+<link rel="stylesheet" href="assets/docs.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="principle.html">TCMReportService</a>
+  <nav aria-label="文档导航">
+    <a href="deploy.html" aria-current="page">部署教程</a>
+    <a href="principle.html">原理讲解</a>
+    <a href="https://github.com/Lynricsy/TCMReportService">GitHub ↗</a>
+  </nav>
+</header>
+
+<div class="page">
+<aside class="toc" aria-label="本页目录">
+  <p>本页目录</p>
+  <ol>
+    <li><a href="#prepare">准备清单</a></li>
+    <li><a href="#system">安装系统依赖</a></li>
+    <li><a href="#clone">获取代码</a></li>
+    <li><a href="#venv">安装 Python 依赖</a></li>
+    <li><a href="#env">填写配置</a></li>
+    <li><a href="#db">数据库（可选）</a></li>
+    <li><a href="#first-run">首次启动与自检</a></li>
+    <li><a href="#systemd">设为常驻服务</a></li>
+    <li><a href="#nginx">Nginx 与 HTTPS（可选）</a></li>
+    <li><a href="#release">更新与回滚</a></li>
+    <li><a href="#faq">常见问题</a></li>
+  </ol>
+</aside>
+
+<article>
+<div class="intro">
+  <h1>部署教程</h1>
+  <p class="lead">从一台空的 Linux 服务器开始，照着做完，你会得到一个开机自启、崩溃自动重启的报告服务，并且知道以后怎么更新、出问题怎么退回。</p>
+</div>
+
+<figure>
+  <a href="images/deploy-topology.svg" title="查看原图"><img src="images/deploy-topology.svg" width="960" height="436" alt="部署全景：前端经可选的 Nginx 访问 systemd 托管的 uvicorn 服务（8000 端口），服务出站调用阿里云百炼，可选写入 PostgreSQL，代码从 GitHub 私有仓库拉取。"></a>
+  <figcaption>虚线框是可选组件。最小可用部署只需要中间那一个服务，加一个阿里云百炼的 API Key。</figcaption>
+</figure>
+
+<section id="prepare">
+  <h2><span class="num">壹</span>准备清单</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>项目</th><th>要求</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>服务器</td><td>Ubuntu 22.04、Debian 12 或同类 Linux</td><td>需要能访问外网，服务要调用阿里云百炼的接口</td></tr>
+      <tr><td>Python</td><td>3.10 及以上</td><td>Ubuntu 22.04 自带 3.10，可以直接用</td></tr>
+      <tr><td>百炼 API Key</td><td>必需</td><td>在阿里云百炼控制台创建，填到 <code>DASHSCOPE_API_KEY</code></td></tr>
+      <tr><td>GitHub 读取权限</td><td>必需</td><td>仓库是私有的，需要令牌或部署密钥，见第三步</td></tr>
+      <tr><td>PostgreSQL</td><td>可选</td><td>不装也能运行，请求记录会改写到本地文件</td></tr>
+      <tr><td>Nginx</td><td>可选</td><td>需要域名或 HTTPS 时再装</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>下文的命令都以普通用户身份执行，需要管理员权限的地方带了 <code>sudo</code>。代码统一放在 <code>/opt/tcm/app</code>，换成别的目录也可以，后面的路径跟着改即可。</p>
+</section>
+
+<section id="system">
+  <h2><span class="num">贰</span>安装系统依赖</h2>
+  <div class="code"><pre><code>sudo apt update
+sudo apt install -y git python3 python3-venv python3-pip
+python3 --version   <span class="c"># 显示 3.10 或更高即可</span></code></pre></div>
+</section>
+
+<section id="clone">
+  <h2><span class="num">叁</span>获取代码</h2>
+  <p>先建好目录，并把它交给当前用户：</p>
+  <div class="code"><pre><code>sudo mkdir -p /opt/tcm
+sudo chown "$USER" /opt/tcm
+cd /opt/tcm</code></pre></div>
+
+  <h3>方式 A：HTTPS + 访问令牌（最简单）</h3>
+  <p>在 GitHub 的 <em>Settings → Developer settings → Fine-grained tokens</em> 新建一个令牌，仓库只勾选 <code>TCMReportService</code>，权限只给 <code>Contents: Read-only</code>。克隆时用户名填 GitHub 账号，密码处粘贴这个令牌：</p>
+  <div class="code"><pre><code>git clone https://github.com/Lynricsy/TCMReportService.git app</code></pre></div>
+
+  <h3>方式 B：部署密钥（适合长期运行的服务器）</h3>
+  <div class="code"><pre><code>ssh-keygen -t ed25519 -C "tcm-server" -f ~/.ssh/tcm_deploy -N ""
+cat ~/.ssh/tcm_deploy.pub   <span class="c"># 复制输出，粘贴到仓库 Settings → Deploy keys，不勾选写权限</span>
+GIT_SSH_COMMAND="ssh -i ~/.ssh/tcm_deploy" git clone git@github.com:Lynricsy/TCMReportService.git app
+git -C app config core.sshCommand "ssh -i ~/.ssh/tcm_deploy"   <span class="c"># 以后 git pull 自动用这把钥匙</span></code></pre></div>
+</section>
+
+<section id="venv">
+  <h2><span class="num">肆</span>安装 Python 依赖</h2>
+  <p>用虚拟环境把依赖和系统 Python 隔开，以后升级系统也不会互相影响：</p>
+  <div class="code"><pre><code>cd /opt/tcm/app
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt</code></pre></div>
+  <div class="note"><p><strong>下载慢？</strong>国内服务器可以在最后一条命令末尾加上 <code>-i https://mirrors.aliyun.com/pypi/simple/</code>，改用阿里云镜像。</p></div>
+</section>
+
+<section id="env">
+  <h2><span class="num">伍</span>填写配置</h2>
+  <p>所有密钥都放在项目根目录的 <code>.env</code> 文件里，程序启动时会自动读取。仓库里的 <code>.env.example</code> 是带注释的模板：</p>
+  <div class="code"><pre><code>cp .env.example .env
+chmod 600 .env     <span class="c"># 只有自己能读，防止密钥泄露</span>
+nano .env</code></pre></div>
+  <p>默认配置下，<strong>只需要填一项</strong>就能跑起来：</p>
+  <div class="code"><pre><code>DASHSCOPE_API_KEY=sk-你的百炼密钥</code></pre></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>变量</th><th>什么时候需要</th></tr></thead>
+    <tbody>
+      <tr><td><code>DASHSCOPE_API_KEY</code></td><td>始终需要，默认所有接口都走通义千问</td></tr>
+      <tr><td><code>DB_*</code></td><td>启用 PostgreSQL 记录请求时，见第六步</td></tr>
+      <tr><td><code>ARK_*</code>、<code>CTYUN_*</code></td><td>把 <code>report.py</code> 里的 <code>service_provider</code> 改成 <code>hot</code> 或 <code>tianyi</code> 时（改之前请先读原理讲解里的注意事项）</td></tr>
+      <tr><td><code>LOG_LEVEL</code>、<code>LOG_FILE</code></td><td>想调整请求日志的级别或文件名时</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="warn"><p><strong>.env 绝不能提交到 Git。</strong>仓库的 <code>.gitignore</code> 已经排除了它，复制到别处时也别把它带上。</p></div>
+</section>
+
+<section id="db">
+  <h2><span class="num">陆</span>数据库（可选）</h2>
+  <p>服务会把每次请求的入参和返回结果存进 PostgreSQL 的 <code>request_logs</code> 表，方便日后回看和统计。不需要这个功能可以跳过本步，服务会在日志里提示“数据库连接失败，将使用文件记录模式”，然后把记录写进 <code>request_fallback.log</code>。</p>
+  <div class="code"><pre><code>sudo apt install -y postgresql
+sudo -u postgres psql -c "ALTER USER postgres PASSWORD '换成你的数据库密码';"
+sudo -u postgres createdb request_logs</code></pre></div>
+  <p>然后在 <code>.env</code> 里把 <code>DB_PASSWORD</code> 改成同一个密码。表不用手动建，服务第一次启动时会自动创建。</p>
+  <div class="warn"><p><strong>这些记录含有患者的问诊原文。</strong>无论存数据库还是本地文件，都请按医疗数据管理：限制访问权限，不要随意拷走或外发。</p></div>
+</section>
+
+<section id="first-run">
+  <h2><span class="num">柒</span>首次启动与自检</h2>
+  <p>先在前台启动，确认一切正常后再交给 systemd：</p>
+  <div class="code"><pre><code>cd /opt/tcm/app
+.venv/bin/uvicorn report_service:app --host 0.0.0.0 --port 8000</code></pre></div>
+  <p>看到 <code>Uvicorn running on http://0.0.0.0:8000</code> 就说明启动成功了。保持这个窗口不动，另开一个终端，依次做三项检查：</p>
+  <div class="code"><pre><code><span class="c"># ① 服务活着吗：能返回一段接口描述 JSON 就说明正常</span>
+curl -s http://127.0.0.1:8000/openapi.json | head -c 120; echo
+
+<span class="c"># ② 密钥能用吗：舌象解读只调用一次模型，最适合试水</span>
+curl -s -X POST http://127.0.0.1:8000/tongue_desc \
+  -H 'Content-Type: application/json' \
+  -d '{"tongue":"黄苔_薄苔_红舌"}'
+
+<span class="c"># ③ 问诊题生成：应返回 single_option、multi_option、gender_question 三组题目</span>
+curl -s -X POST http://127.0.0.1:8000/get_question \
+  -H 'Content-Type: application/json' \
+  -d '{"face":"面色苍白","tongue":"黄苔_薄苔_红舌","pulse":"浮_滑_沉","age":35,"gender":"男"}'</code></pre></div>
+  <p>也可以用浏览器打开 <code>http://服务器IP:8000/docs</code>，这是 FastAPI 自动生成的接口页面，所有接口一目了然。检查完回到第一个终端按 <kbd>Ctrl</kbd>+<kbd>C</kbd> 停止。</p>
+  <div class="note"><p><strong>报告接口为什么慢？</strong>一份调养方案要同时调用 11 次模型，耗时取决于最慢的那一次，几十秒都属正常。原理讲解的“报告生成”一节有详细解释。</p></div>
+</section>
+
+<section id="systemd">
+  <h2><span class="num">捌</span>设为常驻服务</h2>
+  <p>用 systemd 托管后，服务会开机自启、崩溃后自动重启，也不用再像旧部署文档那样手动 <code>nohup</code> 和 <code>kill -9</code>。下面这段命令会生成服务文件，其中 <code>$USER</code> 会自动换成你的用户名：</p>
+  <div class="code"><pre><code>sudo tee /etc/systemd/system/tcm-report.service &gt; /dev/null &lt;&lt;EOF
+[Unit]
+Description=TCM report service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$USER
+WorkingDirectory=/opt/tcm/app
+ExecStart=/opt/tcm/app/.venv/bin/uvicorn report_service:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now tcm-report
+systemctl status tcm-report --no-pager</code></pre></div>
+  <p>状态里出现 <code>active (running)</code> 就完成了。日后常用的几条命令：</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>想做什么</th><th>命令</th></tr></thead>
+    <tbody>
+      <tr><td>实时看日志</td><td><code>journalctl -u tcm-report -f</code></td></tr>
+      <tr><td>重启服务</td><td><code>sudo systemctl restart tcm-report</code></td></tr>
+      <tr><td>停止服务</td><td><code>sudo systemctl stop tcm-report</code></td></tr>
+      <tr><td>请求记录日志</td><td><code>/opt/tcm/app/request_logger.log</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="warn"><p><strong>接口本身没有鉴权，而且允许任意来源跨域。</strong>如果前端直接访问 8000 端口，请用防火墙只放行前端服务器的地址，例如 <code>sudo ufw allow from 前端服务器IP to any port 8000 proto tcp</code>，不要对全网开放。</p></div>
+</section>
+
+<section id="nginx">
+  <h2><span class="num">玖</span>Nginx 与 HTTPS（可选）</h2>
+  <p>需要用域名访问或启用 HTTPS 时，在服务前面加一层 Nginx。新建 <code>/etc/nginx/sites-available/tcm</code>：</p>
+  <div class="code"><pre><code>server {
+    listen 80;
+    server_name tcm.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 180s;
+    }
+}</code></pre></div>
+  <div class="code"><pre><code>sudo ln -s /etc/nginx/sites-available/tcm /etc/nginx/sites-enabled/
+sudo nginx -t &amp;&amp; sudo systemctl reload nginx
+sudo certbot --nginx -d tcm.example.com   <span class="c"># 申请免费 HTTPS 证书，需先装 certbot</span></code></pre></div>
+  <p>有两处要特别留意：</p>
+  <ul>
+    <li><code>proxy_read_timeout</code> 一定要调大。Nginx 默认只等 60 秒，报告接口可能超过这个时间，被提前掐断后前端只会看到 504。</li>
+    <li>有了 Nginx 之后，把服务文件里的 <code>--host 0.0.0.0</code> 改成 <code>--host 127.0.0.1</code>，再执行 <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart tcm-report</code>，8000 端口就只对本机开放了。</li>
+  </ul>
+</section>
+
+<section id="release">
+  <h2><span class="num">拾</span>更新与回滚</h2>
+  <figure>
+    <a href="images/release-flow.svg" title="查看原图"><img src="images/release-flow.svg" width="960" height="280" alt="更新与回滚流程：拉取新代码、9000 端口试跑、接口自检、重启正式服务、观察日志；出问题时检出上一个提交并重启。"></a>
+  </figure>
+  <p>原则是<strong>先试跑，再替换</strong>：新版本先在 9000 端口跑起来验证，正在服务的 8000 端口不受影响。</p>
+  <div class="code"><pre><code>cd /opt/tcm/app
+git pull
+.venv/bin/pip install -r requirements.txt
+
+<span class="c"># 在 9000 端口试跑新版本，Ctrl+C 结束</span>
+.venv/bin/uvicorn report_service:app --host 127.0.0.1 --port 9000</code></pre></div>
+  <p>另开终端，把第七步的 curl 命令里的 <code>8000</code> 换成 <code>9000</code> 自检一遍。确认没问题后切换正式服务：</p>
+  <div class="code"><pre><code>sudo systemctl restart tcm-report
+journalctl -u tcm-report -f</code></pre></div>
+  <h3>出问题了，怎么退回？</h3>
+  <div class="code"><pre><code>cd /opt/tcm/app
+git log --oneline -5              <span class="c"># 找到上一个正常版本的提交号</span>
+git checkout 提交号
+sudo systemctl restart tcm-report</code></pre></div>
+  <p>问题修好后执行 <code>git checkout main &amp;&amp; git pull</code> 回到最新版本，再重启一次即可。</p>
+</section>
+
+<section id="faq">
+  <h2><span class="num">拾壹</span>常见问题</h2>
+  <details>
+    <summary>接口返回 500，日志里有 AuthenticationError 或 401</summary>
+    <p>百炼密钥没有填或填错了。检查 <code>/opt/tcm/app/.env</code> 中的 <code>DASHSCOPE_API_KEY</code>，注意 <code>=</code> 两边不要有空格或引号，改完执行 <code>sudo systemctl restart tcm-report</code>。</p>
+  </details>
+  <details>
+    <summary>日志反复出现“数据库连接失败，将使用文件记录模式”</summary>
+    <p>说明没有配置 PostgreSQL，或者 <code>DB_*</code> 配置不对。服务照常工作，只是请求记录写进了 <code>request_fallback.log</code>。需要数据库记录就回到第六步。</p>
+  </details>
+  <details>
+    <summary>启动报 Address already in use</summary>
+    <p>8000 端口被占用了，多半是旧部署方式留下的进程。用 <code>sudo ss -ltnp | grep 8000</code> 找到占用的进程，确认是旧服务后再结束它。</p>
+  </details>
+  <details>
+    <summary>某个字段返回的是一大段文字，而不是对象或列表</summary>
+    <p>模型这次没有按要求输出 JSON，解析失败时服务会把原文原样返回。偶发属于正常现象，前端最好对字符串类型做兜底展示。</p>
+  </details>
+  <details>
+    <summary>偶发 500，日志里是 TypeError: exceptions must derive from BaseException</summary>
+    <p>这是 <code>report.py</code> 里 <code>parse_markdown_json</code> 的已知缺陷：模型回复既不是纯 JSON、又没有 <code>```json</code> 代码块时会执行 <code>raise False</code>。重试通常就能成功，根治需要改代码，详见原理讲解。</p>
+  </details>
+  <details>
+    <summary>改了 service_provider 之后报 cannot access local variable 'answer'</summary>
+    <p><code>hot</code> 和 <code>tianyi</code> 两条路由没有覆盖全部模型别名。请改回默认的 <code>qwen</code>，或者先在 <code>config.py</code> 的 <code>call_llm</code> 里补全映射。</p>
+  </details>
+  <details>
+    <summary>浏览器访问 /docs 打不开</summary>
+    <p>先在服务器上执行 <code>curl -s http://127.0.0.1:8000/openapi.json</code>：本机能通，说明是防火墙或云服务器安全组没有放行 8000 端口；本机也不通，用 <code>journalctl -u tcm-report -n 50</code> 查看启动报错。</p>
+  </details>
+</section>
+
+<p class="foot">想知道这些接口内部是怎么工作的？继续阅读 <a href="principle.html">原理讲解</a>。</p>
+</article>
+</div>
+<script src="assets/docs.js"></script>
+</body>
+</html>
