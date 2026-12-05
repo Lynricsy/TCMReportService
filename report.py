@@ -6,23 +6,30 @@ import concurrent.futures
 
 service_provider = "qwen"
 
+_JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+# strict=False：容忍模型在字符串里直接写换行
+_JSON_DECODER = json.JSONDecoder(strict=False)
+
 def parse_markdown_json(markdown_text):
-    x = markdown_text.split("```json")[-1].replace("```", "").replace("\n", "").replace(r"\\", "").replace("\\", "").replace("/", "").replace(" ", "").replace("\t", "").replace("\r", "")
-    try:
-        return json.loads(x)
-    except json.JSONDecodeError:
-        # 如果直接解析失败，尝试作为markdown解析
-        json_pattern = r'```json\s*([\s\S]*?)\s*```'
-        match = re.search(json_pattern, markdown_text)
-        if match:
-            json_str = match.group(1).replace("\n", "").replace(r"\\", "").replace("\\", "").replace("/", "").replace(" ", "").replace("\t", "").replace("\r", "")
-            try:
-                return json.loads(json_str)
-            except json.JSONDecodeError as e:
-                return False
-        else:
-            raise False
-   
+    """
+    从模型回复中解析出 JSON 对象或列表，不改动其中的文字内容。
+    取 ```json 代码块内的内容（没有代码块则用全文），从第一个 { 或 [ 开始解析；
+    失败时把 \\" 还原为 " 再试一次。都解析不出时返回 False，由调用方回退为模型原文。
+    """
+    if not isinstance(markdown_text, str):
+        return False
+    match = _JSON_FENCE.search(markdown_text)
+    text = match.group(1) if match else markdown_text
+    for candidate in (text, text.replace('\\"', '"')):
+        starts = [i for i in (candidate.find("{"), candidate.find("[")) if i != -1]
+        if not starts:
+            continue
+        try:
+            return _JSON_DECODER.raw_decode(candidate, min(starts))[0]
+        except json.JSONDecodeError:
+            continue
+    return False
+
 def assemble_input(answer, face, tongue, pulse):
     """
     answer:问诊单答案, 不可以为空
@@ -77,18 +84,14 @@ def five_organs(organ, answer, face, tongue, pulse):
 以json格式输出答案:
 {{"result": 评估结果, [高风险，中度风险，轻度风险，无风险]中的一种, "risk": 介绍患者{}部位面临的疾病风险}} 
     """.format(organ, organ)
-    x = parse_markdown_json(call_llm(service_provider, "doubao", user_content + prompt))
-    if x != False:
+    data = call_llm(service_provider, "doubao", user_content + prompt)
+    x = parse_markdown_json(data)
+    if isinstance(x, dict):
         x["organ"] = organ
         x["func_of_organ"] = func_of_organs[organ]
         return x
-    else:
-        data = {
-            "result": x,
-            "organ": organ,
-            "func_of_organ": func_of_organs[organ]
-        }
-        return data
+    # 解析失败或结构不对时，把模型原文放进 result，保留脏腑信息
+    return {"result": data, "organ": organ, "func_of_organ": func_of_organs[organ]}
 
 def season_guide(season, answer, face, tongue, pulse):
     # season: 春季夏季秋季冬季
