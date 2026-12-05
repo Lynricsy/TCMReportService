@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>原理讲解 · TCMReportService</title>
+<meta name="description" content="TCMReportService 如何把四诊结论变成问诊题目和中医诊断报告：输入规整、提示词、并发调用、模型路由与容错。">
+<link rel="stylesheet" href="assets/docs.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="principle.html">TCMReportService</a>
+  <nav aria-label="文档导航">
+    <a href="deploy.html">部署教程</a>
+    <a href="principle.html" aria-current="page">原理讲解</a>
+    <a href="https://github.com/Lynricsy/TCMReportService">GitHub ↗</a>
+  </nav>
+</header>
+
+<div class="page">
+<aside class="toc" aria-label="本页目录">
+  <p>本页目录</p>
+  <ol>
+    <li><a href="#overview">系统总览</a></li>
+    <li><a href="#workflow">两阶段工作流</a></li>
+    <li><a href="#assemble">输入规整</a></li>
+    <li><a href="#questions">问诊题生成</a></li>
+    <li><a href="#reports">报告生成</a></li>
+    <li><a href="#routing">模型路由</a></li>
+    <li><a href="#robustness">容错与留痕</a></li>
+    <li><a href="#limits">已知局限</a></li>
+  </ol>
+</aside>
+
+<article>
+<div class="intro">
+  <h1>原理讲解</h1>
+  <p class="lead">这个服务没有训练自己的医学模型。它做的是三件事：把四诊结论整理成一段规范的病历文本；用一组按中医框架编写的提示词，让通用大模型逐项作答；再把回答解析成前端可以直接渲染的 JSON。</p>
+</div>
+
+<section id="overview">
+  <h2><span class="num">壹</span>系统总览</h2>
+  <figure>
+    <a href="images/architecture.svg" title="查看原图"><img src="images/architecture.svg" width="960" height="570" alt="系统总览：调用方经 FastAPI 接口进入 report.py 组装提示词，并发调用 config.py 路由到的大模型厂商，并由 request_logger 记录到 PostgreSQL 或本地文件。"></a>
+  </figure>
+  <p>整个项目只有四个核心文件，各管一层：</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>文件</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td><code>report_service.py</code></td><td>对外的 HTTP 入口。每个接口只做三件事：读 JSON、调 <code>report.py</code> 里对应的函数、记录请求后返回</td></tr>
+      <tr><td><code>report.py</code></td><td>业务核心。规整输入、拼提示词、并发调用模型、解析结果</td></tr>
+      <tr><td><code>config.py</code></td><td>模型调用层。读取密钥，封装各家大模型的调用方式，按别名路由</td></tr>
+      <tr><td><code>request_logger.py</code></td><td>记录每次请求的入参和返回，优先写 PostgreSQL，失败时写本地文件</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="workflow">
+  <h2><span class="num">贰</span>两阶段工作流</h2>
+  <figure>
+    <a href="images/workflow.svg" title="查看原图"><img src="images/workflow.svg" width="960" height="486" alt="两阶段工作流：第一阶段根据面诊、舌诊、脉象和年龄性别生成问诊题，患者作答后形成问诊结论；第二阶段把四项结论交给报告接口，生成体质、五脏、疾病风险与调养方案。"></a>
+  </figure>
+  <p>中医看诊讲究“望闻问切”。望诊和切诊可以由设备或医生先给出结论，但问诊需要和患者来回交流。所以服务把流程拆成两个阶段：</p>
+  <ol>
+    <li><strong>先生成问诊题。</strong>拿到面诊、舌诊、脉象结论和年龄性别后，调用 <code>/get_question</code>，让模型针对这位患者出 8 道选择题，专门问检查结果里看不出来的东西，比如睡眠、胃口、情绪。</li>
+    <li><strong>再综合出报告。</strong>患者作答后，前端把“题目 + 所选答案”拼成一段问诊结论 <code>answer</code>，连同面、舌、脉三项一起发给各个报告接口。</li>
+  </ol>
+  <p>各接口的返回结构如下，字段名就是前端渲染时要读取的键：</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>接口</th><th>返回结构</th></tr></thead>
+    <tbody>
+      <tr><td><code>/get_question</code></td><td><code>single_option</code>、<code>multi_option</code>、<code>gender_question</code> 三个题目列表，每题含 <code>question</code> 和 <code>option</code></td></tr>
+      <tr><td><code>/tongue_desc</code></td><td><code>tongue_des</code>：一段舌象解读</td></tr>
+      <tr><td><code>/get_constitution</code></td><td>体质列表，每项含 <code>constitution</code>、<code>intro</code>、<code>sys</code>、<code>reason</code>、<code>risk</code></td></tr>
+      <tr><td><code>/organ_analysis</code></td><td>五个脏腑，每项含 <code>organ</code>、<code>result</code>（风险等级）、<code>risk</code>、<code>func_of_organ</code></td></tr>
+      <tr><td><code>/risk_analysis</code></td><td><code>info</code> 加 8 项疾病风险，每项含 <code>reason</code> 和 <code>result</code></td></tr>
+      <tr><td><code>/get_solution</code></td><td><code>info</code> 加 11 项调养内容：季节、饮食、三餐食谱、艾灸、按摩、拔罐、刮痧、运动、知识</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="assemble">
+  <h2><span class="num">叁</span>输入规整</h2>
+  <figure>
+    <a href="images/assemble-input.svg" title="查看原图"><img src="images/assemble-input.svg" width="960" height="452" alt="输入规整：assemble_input 把 answer、face、tongue、pulse 四个字段规整成临床表现、面诊结论、舌诊结论、脉象结论四行文本，脉象按左右手和寸关尺展开。"></a>
+  </figure>
+  <p>采集设备给出的结论是机器格式，比如舌诊 <code>白苔_薄苔_有齿痕</code>、脉象 <code>浮_滑_沉*弦_缓_细</code>。直接丢给模型，它未必看得懂下划线和星号的含义。<code>assemble_input</code> 负责把它们翻译成医生写病历的样子：</p>
+  <ul>
+    <li>下划线换成逗号，变成“白苔,薄苔,有齿痕”。</li>
+    <li>脉象用 <code>*</code> 分开左右手，每只手的三段依次对应寸、关、尺三个部位。只有一组时不分左右手，直接按寸、关、尺展开。</li>
+    <li>值为字符串 <code>"None"</code> 的字段表示没有采集，整行省略，模型就不会对着空数据瞎编。</li>
+  </ul>
+  <p>这段文本是所有提示词共用的“病历开头”。后面的每个任务都只是在它后面追加不同的要求。</p>
+</section>
+
+<section id="questions">
+  <h2><span class="num">肆</span>问诊题生成</h2>
+  <figure>
+    <a href="images/question-generation.svg" title="查看原图"><img src="images/question-generation.svg" width="960" height="522" alt="问诊题生成：面诊、舌诊、脉象和年龄性别同时送入三个任务：3 道单选题、3 道多选题、2 道性别相关题，合并为一个 JSON 返回。"></a>
+  </figure>
+  <p>三类题目分别由三个函数生成，彼此独立，所以用线程池同时发出，总耗时只取决于最慢的一路。提示词里有几条关键约束，保证题目对患者友好：</p>
+  <ul>
+    <li><strong>不重复检查结果。</strong>舌诊已经看出“红舌”，就不该再问“你的舌头是不是偏红”。</li>
+    <li><strong>每题只留一个“正常”选项。</strong>让没有不适的患者能直接选，也避免出现两个意思相同的选项。</li>
+    <li><strong>温度设得偏高（1.2）。</strong>单选和多选题需要多样性，同样的检查结果每次问法略有不同，问诊不显得机械。</li>
+  </ul>
+  <p>性别相关题的规则分两层：“12 岁及以下不问”写在代码里，一定生效；经期、更年期、前列腺这些按年龄取舍的规则写在提示词里，靠模型遵守。返回前，<code>handle_key_name</code> 会把模型偶尔写成 <code>options</code> 的键统一改成 <code>option</code>，前端只需认一种格式。</p>
+</section>
+
+<section id="reports">
+  <h2><span class="num">伍</span>报告生成</h2>
+  <figure>
+    <a href="images/report-fanout.svg" title="查看原图"><img src="images/report-fanout.svg" width="960" height="636" alt="报告生成的并发结构：get_solution 并发 11 路、risk_analysis 8 路、organ_analysis 5 路模型调用，get_constitution 与 tongue_desc 各 1 次；并发后总耗时约等于最慢一路。"></a>
+  </figure>
+  <p>一份完整报告被拆成很多个小任务，每个任务只回答一个问题。拆开有两个好处：单个问题更聚焦，模型答得更准；每个任务的输出格式简单，解析失败也只影响这一项。</p>
+  <p>每个小任务的提示词都是同一个结构：<strong>病历文本 + 任务说明 + 输出格式</strong>。以五脏风险为例，发给模型的内容是这样的：</p>
+  <div class="code"><pre><code>临床表现:[入睡困难,胃口差]
+面诊结论:面色苍白
+舌诊结论:白苔,薄苔,有齿痕
+
+结合上述信息分别分析患者脾胃的疾病风险。
+以json格式输出答案:
+{"result": 评估结果, [高风险，中度风险，轻度风险，无风险]中的一种, "risk": 介绍患者脾胃部位面临的疾病风险}</code></pre></div>
+  <p>风险类任务统一用“高风险、中度风险、轻度风险、无风险”四级，前端可以据此着色。体质辨识则给出中医九种体质的清单，让模型从中选择一种或多种，而不是自由发挥。五脏风险的结果还会附上 <code>config.py</code> 里预先写好的脏腑功能说明，这部分是固定文本，不依赖模型。</p>
+</section>
+
+<section id="routing">
+  <h2><span class="num">陆</span>模型路由</h2>
+  <figure>
+    <a href="images/model-routing.svg" title="查看原图"><img src="images/model-routing.svg" width="960" height="572" alt="模型路由：七个模型别名经过 service_provider = qwen 的路由，映射到 qwen-max-latest 与 qwen-turbo-latest 的不同温度和输出模式。"></a>
+  </figure>
+  <p><code>report.py</code> 里调用模型时只写别名，比如 <code>call_llm(service_provider, "dsr", 提示词)</code>，真正调用哪家、哪个模型，由 <code>config.py</code> 的 <code>call_llm</code> 决定。这样换厂商时，业务代码一行都不用动。</p>
+  <p>别名最早是按厂商起的（<code>doubao</code> 是豆包，<code>ds</code> 和 <code>dsr</code> 是 DeepSeek V3 和 R1），后来默认厂商换成了阿里云百炼，名字就保留了下来。所以在默认配置下，名字叫 <code>doubao</code> 的调用实际用的是 <code>qwen-max-latest</code>，读代码时别被名字误导。</p>
+  <p>别名还隐含了两个选择：</p>
+  <ul>
+    <li><strong>JSON 或纯文本。</strong>需要结构化结果的任务会带一段“只输出 JSON 对象”的系统提示；季节调养、饮食建议这类整段文字的任务走 <code>qwenNoJson</code>，不加这条约束。</li>
+    <li><strong>max 或 turbo。</strong>报告内容用能力更强的 max；问诊题对速度更敏感，用更快的 turbo。</li>
+  </ul>
+</section>
+
+<section id="robustness">
+  <h2><span class="num">柒</span>容错与留痕</h2>
+  <figure>
+    <a href="images/robustness.svg" title="查看原图"><img src="images/robustness.svg" width="960" height="650" alt="容错与留痕：模型回复先清洗再解析，失败时尝试正则提取 JSON 代码块，仍失败则返回原文，没有代码块时会触发 raise False 缺陷；每次请求写入 PostgreSQL，失败时写入本地文件。"></a>
+  </figure>
+  <p>大模型并不总是乖乖输出 JSON，常见的情况是外面包一层 <code>```json</code> 代码块，或者夹带转义符。<code>parse_markdown_json</code> 先做激进的清洗再解析，不行就用正则单独抠出代码块再试一次。两次都失败时返回 <code>False</code>，调用方就把模型原文原样塞进结果，保证接口至少有内容可显示。</p>
+  <p>留痕方面，每个接口返回前都会调用 <code>log_request</code>，把时间、接口名、完整请求和完整响应存进 PostgreSQL 的 JSONB 字段，方便事后复盘某次报告是怎么来的。数据库连不上时，同样的内容逐行追加到 <code>request_fallback.log</code>，不会因为记录失败而影响接口本身。</p>
+</section>
+
+<section id="limits">
+  <h2><span class="num">捌</span>已知局限</h2>
+  <p>以下问题都已在代码中确认，部署和二次开发时请留意：</p>
+  <ol>
+    <li><strong><code>raise False</code> 会导致 500。</strong>回复既不是纯 JSON、也没有 <code>```json</code> 代码块时，<code>parse_markdown_json</code> 执行 <code>raise False</code>，Python 抛出 TypeError。应改为 <code>return False</code>，让它走“原样返回”的分支。</li>
+    <li><strong>清洗会改动内容。</strong>解析前删除了所有空格、换行和 <code>/</code>，英文句子会粘连，“1/2”会变成“12”。更稳妥的做法是只剥掉代码块标记，再交给 <code>json.loads</code>。</li>
+    <li><strong>切换厂商前要补全映射。</strong><code>hot</code> 路由缺少 <code>qwenNoJson</code>、<code>qwenTurbo</code>、<code>qwentTurbo</code>，<code>tianyi</code> 只支持四个别名，切换后相关接口会报“变量 answer 未赋值”。</li>
+    <li><strong>疾病风险实际是 8 项。</strong>接口注释写的是“九种疾病”，代码里只有精神压力、心血管、中风、骨质疏松、肺结节、乳腺结节、甲状腺结节、脂肪肝 8 项。</li>
+    <li><strong>接口无鉴权，记录含患者原文。</strong>CORS 允许任意来源；数据库、<code>request_fallback.log</code> 和 <code>NoJsonDebug.txt</code> 三处都保存了问诊原文。部署时请限制访问来源，并按医疗数据管理这些记录。</li>
+  </ol>
+  <div class="warn"><p><strong>报告内容由大模型生成，仅供健康参考，不能替代执业医师的诊断和治疗建议。</strong>面向患者展示时，请在页面上明确提示这一点。</p></div>
+</section>
+
+<p class="foot">准备上线？跟着 <a href="deploy.html">部署教程</a> 一步步来。</p>
+</article>
+</div>
+<script src="assets/docs.js"></script>
+</body>
+</html>
