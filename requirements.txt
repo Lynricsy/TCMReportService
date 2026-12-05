@@ -1,0 +1,8 @@
+# 报告服务（report_service.py）
+fastapi
+uvicorn
+openai
+zhipuai
+requests
+python-dotenv
+psycopg2-binary
