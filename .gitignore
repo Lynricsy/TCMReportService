@@ -1,0 +1,26 @@
+# 密钥与本地配置
+.env
+.env.*
+!.env.example
+
+# 运行日志：含完整的患者请求与模型响应，禁止入库
+*.log
+NoJsonDebug.txt
+
+# 临床数据与脚本产出
+clinical_*.json
+get_question.json
+get_solution-整合.json
+answers.txt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
