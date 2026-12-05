@@ -145,9 +145,9 @@
 <section id="robustness">
   <h2><span class="num">柒</span>容错与留痕</h2>
   <figure>
-    <a href="images/robustness.svg" title="查看原图"><img src="images/robustness.svg" width="960" height="650" alt="容错与留痕：模型回复先清洗再解析，失败时尝试正则提取 JSON 代码块，仍失败则返回原文，没有代码块时会触发 raise False 缺陷；每次请求写入 PostgreSQL，失败时写入本地文件。"></a>
+    <a href="images/robustness.svg" title="查看原图"><img src="images/robustness.svg" width="960" height="650" alt="容错与留痕：模型回复先取出代码块再从第一个括号解析，失败时还原转义引号再试，仍失败则返回原文；每次请求写入 PostgreSQL，失败时写入本地文件。"></a>
   </figure>
-  <p>大模型并不总是乖乖输出 JSON，常见的情况是外面包一层 <code>```json</code> 代码块，或者夹带转义符。<code>parse_markdown_json</code> 先做激进的清洗再解析，不行就用正则单独抠出代码块再试一次。两次都失败时返回 <code>False</code>，调用方就把模型原文原样塞进结果，保证接口至少有内容可显示。</p>
+  <p>大模型并不总是乖乖输出 JSON，常见的情况是外面包一层 <code>```json</code> 代码块、前后夹带几句客套话，或者在引号前多写了反斜杠。<code>parse_markdown_json</code> 先取出代码块里的内容（没有代码块就用全文），从第一个 <code>{</code> 或 <code>[</code> 开始解析，并容忍字符串里直接换行；不行就把 <code>\"</code> 还原成 <code>"</code> 再试一次。两次都失败时返回 <code>False</code>，调用方就把模型原文原样放进结果，接口照常返回，至少有内容可显示。整个过程不删改任何文字，“1/2”和英文空格都会原样保留。</p>
   <p>留痕方面，每个接口返回前都会调用 <code>log_request</code>，把时间、接口名、完整请求和完整响应存进 PostgreSQL 的 JSONB 字段，方便事后复盘某次报告是怎么来的。数据库连不上时，同样的内容逐行追加到 <code>request_fallback.log</code>，不会因为记录失败而影响接口本身。</p>
 </section>
 
@@ -155,10 +155,9 @@
   <h2><span class="num">捌</span>已知局限</h2>
   <p>以下问题都已在代码中确认，部署和二次开发时请留意：</p>
   <ol>
-    <li><strong><code>raise False</code> 会导致 500。</strong>回复既不是纯 JSON、也没有 <code>```json</code> 代码块时，<code>parse_markdown_json</code> 执行 <code>raise False</code>，Python 抛出 TypeError。应改为 <code>return False</code>，让它走“原样返回”的分支。</li>
-    <li><strong>清洗会改动内容。</strong>解析前删除了所有空格、换行和 <code>/</code>，英文句子会粘连，“1/2”会变成“12”。更稳妥的做法是只剥掉代码块标记，再交给 <code>json.loads</code>。</li>
-    <li><strong>切换厂商前要补全映射。</strong><code>hot</code> 路由缺少 <code>qwenNoJson</code>、<code>qwenTurbo</code>、<code>qwentTurbo</code>，<code>tianyi</code> 只支持四个别名，切换后相关接口会报“变量 answer 未赋值”。</li>
-    <li><strong>疾病风险实际是 8 项。</strong>接口注释写的是“九种疾病”，代码里只有精神压力、心血管、中风、骨质疏松、肺结节、乳腺结节、甲状腺结节、脂肪肝 8 项。</li>
+    <li><strong>报告接口会阻塞其他请求。</strong>接口函数是 <code>async def</code>，却在里面同步等待几十秒的模型调用和数据库写入，等待期间同一个进程无法处理别的请求。并发量上来之前，可以先用 <code>--workers</code> 多开几个进程缓解。</li>
+    <li><strong>缺少入参校验。</strong>请求少传一个字段会直接得到 500，而不是提示缺了哪个参数；<code>/docs</code> 页面里也看不到各接口的入参结构。</li>
+    <li><strong>字段可能是字符串。</strong>模型没按格式输出时，对应字段会是一段原文而不是对象或列表，前端需要兜底展示。</li>
     <li><strong>接口无鉴权，记录含患者原文。</strong>CORS 允许任意来源；数据库、<code>request_fallback.log</code> 和 <code>NoJsonDebug.txt</code> 三处都保存了问诊原文。部署时请限制访问来源，并按医疗数据管理这些记录。</li>
   </ol>
   <div class="warn"><p><strong>报告内容由大模型生成，仅供健康参考，不能替代执业医师的诊断和治疗建议。</strong>面向患者展示时，请在页面上明确提示这一点。</p></div>

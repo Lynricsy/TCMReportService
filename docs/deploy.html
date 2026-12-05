@@ -112,7 +112,7 @@ nano .env</code></pre></div>
     <tbody>
       <tr><td><code>DASHSCOPE_API_KEY</code></td><td>始终需要，默认所有接口都走通义千问</td></tr>
       <tr><td><code>DB_*</code></td><td>启用 PostgreSQL 记录请求时，见第六步</td></tr>
-      <tr><td><code>ARK_*</code>、<code>CTYUN_*</code></td><td>把 <code>report.py</code> 里的 <code>service_provider</code> 改成 <code>hot</code> 或 <code>tianyi</code> 时（改之前请先读原理讲解里的注意事项）</td></tr>
+      <tr><td><code>ARK_*</code>、<code>CTYUN_*</code>、<code>ZHIPU_API_KEY</code></td><td>把 <code>report.py</code> 里的 <code>service_provider</code> 改成 <code>hot</code> 或 <code>tianyi</code> 时。注意 <code>hot</code> 下 qwen 系别名仍走百炼，<code>DASHSCOPE_API_KEY</code> 也要保留</td></tr>
       <tr><td><code>LOG_LEVEL</code>、<code>LOG_FILE</code></td><td>想调整请求日志的级别或文件名时</td></tr>
     </tbody>
   </table>
@@ -256,12 +256,12 @@ sudo systemctl restart tcm-report</code></pre></div>
     <p>模型这次没有按要求输出 JSON，解析失败时服务会把原文原样返回。偶发属于正常现象，前端最好对字符串类型做兜底展示。</p>
   </details>
   <details>
-    <summary>偶发 500，日志里是 TypeError: exceptions must derive from BaseException</summary>
-    <p>这是 <code>report.py</code> 里 <code>parse_markdown_json</code> 的已知缺陷：模型回复既不是纯 JSON、又没有 <code>```json</code> 代码块时会执行 <code>raise False</code>。重试通常就能成功，根治需要改代码，详见原理讲解。</p>
+    <summary>改了 service_provider 之后报“不支持模型别名”或“未知的服务商”</summary>
+    <p><code>report.py</code> 里的 <code>service_provider</code> 只能是 <code>qwen</code>、<code>hot</code>、<code>tianyi</code> 之一；新增模型别名时，要在 <code>config.py</code> 的 <code>LLM_ROUTES</code> 里为每个服务商都补上对应的调用函数。报错信息会列出当前可选的值。</p>
   </details>
   <details>
-    <summary>改了 service_provider 之后报 cannot access local variable 'answer'</summary>
-    <p><code>hot</code> 和 <code>tianyi</code> 两条路由没有覆盖全部模型别名。请改回默认的 <code>qwen</code>，或者先在 <code>config.py</code> 的 <code>call_llm</code> 里补全映射。</p>
+    <summary>多人同时访问时，接口排队、互相等待</summary>
+    <p>当前每个报告接口都会占住进程几十秒，详见原理讲解的“已知局限”。临时办法是在 systemd 服务文件的启动命令末尾加上 <code>--workers 4</code>，然后执行 <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart tcm-report</code>。</p>
   </details>
   <details>
     <summary>浏览器访问 /docs 打不开</summary>
