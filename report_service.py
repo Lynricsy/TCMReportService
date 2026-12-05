@@ -41,7 +41,7 @@ async def solution(request: Request):
 @app.get('/risk_analysis')
 async def get_risk_analysis(request: Request):
     """
-    根据患者的问诊、面诊、舌诊和脉象四大结论, 给得出患者精神压力、心血管等九种疾病的风险评估
+    根据患者的问诊、面诊、舌诊和脉象四大结论, 给得出患者精神压力、心血管等八种疾病的风险评估
     """
     info = await request.json()
     response = risk_analysis(answer=info["answer"], face=info["face"], tongue=info["tongue"], pulse=info["pulse"])
