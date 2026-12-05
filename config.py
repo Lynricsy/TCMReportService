@@ -1,4 +1,5 @@
 import os
+import functools
 from zhipuai import ZhipuAI
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -209,47 +210,60 @@ def call_gpt_4o_mini(user_content):
     return completion.choices[0].message.content
 
 
+# 天翼云息壤：所有别名共用一个模型，按别名分摊到三个 APP_KEY；第二项表示是否要求 JSON 输出
+TIANYI_MODEL_ID = "43ac83747cb34730a00b7cfe590c89ac"
+TIANYI_ROUTES = {
+    "doubao": (appkey1, True),
+    "ds": (appkey2, True),
+    "dsr": (appkey3, True),
+    "qwen": (appkey1, True),
+    "qwent": (appkey1, True),
+    "qwenTurbo": (appkey1, True),
+    "qwentTurbo": (appkey1, True),
+    "glm": (appkey2, False),
+    "qwenNoJson": (appkey2, False),
+}
+
+# 服务商 → 模型别名 → 调用函数。report.py 只写别名，切换服务商时业务代码不用改
+LLM_ROUTES = {
+    # 默认：全部走阿里云百炼
+    "qwen": {
+        "doubao": call_qwen,
+        "ds": call_qwen,
+        "dsr": call_qwen,
+        "glm": call_qwen,
+        "qwen": call_qwen,
+        "qwent": call_qwent,
+        "qwenTurbo": call_qwen_turbo,
+        "qwentTurbo": call_qwent_turbo,
+        "qwenNoJson": call_qwenNoJson,
+    },
+    # 火山引擎方舟：豆包 / DeepSeek 走方舟，glm 走智谱，qwen 系别名仍走百炼
+    "hot": {
+        "doubao": call_doubao,
+        "ds": call_ds,
+        "dsr": call_dsr,
+        "glm": call_glm_4,
+        "qwen": call_qwen,
+        "qwent": call_qwent,
+        "qwenTurbo": call_qwen_turbo,
+        "qwentTurbo": call_qwent_turbo,
+        "qwenNoJson": call_qwenNoJson,
+    },
+    "tianyi": {
+        alias: functools.partial(call_tianyi, appkey=key, model_id=TIANYI_MODEL_ID, json_format=json_format)
+        for alias, (key, json_format) in TIANYI_ROUTES.items()
+    },
+}
+
 def call_llm(provider, model_name, user_content):
-    model_id = "43ac83747cb34730a00b7cfe590c89ac"
-    if provider == "tianyi":
-        if model_name == "doubao":
-            # model_id = "9dc913a037774fc0b248376905c85da5"
-            answer =  call_tianyi(user_content, appkey1, model_id, True)
-        if model_name == "ds":
-            # model_id = "9dc913a037774fc0b248376905c85da5"
-            answer =  call_tianyi(user_content, appkey2, model_id, True)
-        if model_name == "dsr":
-            # model_id = "9dc913a037774fc0b248376905c85da5"
-            # model_id = "7ba7726dad4c4ea4ab7f39c7741aea68"
-            answer =  call_tianyi(user_content, appkey3, model_id, True)
-        if model_name == "glm":
-            # answer =  call_glm_4(user_content)
-            answer =  call_tianyi(user_content, appkey2, model_id, False)
-    if provider == "hot":
-        if model_name == "doubao":
-            answer =  call_doubao(user_content)
-        if model_name == "ds":
-            answer =  call_ds(user_content)
-        if model_name == "dsr":
-            answer =  call_dsr(user_content)
-        if model_name == "glm":
-            answer =  call_glm_4(user_content)
-        if model_name == "qwen":
-            answer =  call_qwen(user_content)
-        if model_name == "qwent":
-            answer =  call_qwent(user_content)
-    if provider == "qwen":
-        if model_name == "qwent":
-            answer =  call_qwent(user_content)
-        elif model_name == "qwenNoJson":
-            answer =  call_qwenNoJson(user_content)
-        elif model_name == "qwenTurbo":
-            answer =  call_qwen_turbo(user_content)
-        elif model_name == "qwentTurbo":
-            answer =  call_qwent_turbo(user_content)
-        else:
-            answer =  call_qwen(user_content)
-    return answer
-    
+    routes = LLM_ROUTES.get(provider)
+    if routes is None:
+        raise ValueError(f"未知的服务商 {provider!r}，可选：{', '.join(LLM_ROUTES)}")
+    call = routes.get(model_name)
+    if call is None:
+        raise ValueError(f"服务商 {provider!r} 不支持模型别名 {model_name!r}，可选：{', '.join(routes)}")
+    return call(user_content)
+
 if __name__ == '__main__':
-    print(call_llm("doubao", "心脏病如何运动康复?"))
+    print(call_llm(service_provider, "qwenNoJson", "心脏病如何运动康复?"))
