@@ -303,16 +303,26 @@ def get_constitution(answer, face, tongue, pulse):
         return data
 
 def handle_key_name(sample):
+    """
+    把题目列表统一为 [{"question": ..., "option": ...}]，模型偶尔写成 options 也一并兼容。
+    结构不符（不是列表、元素不是对象、缺题干或选项）时返回 None，由调用方回退为模型原文。
+    """
+    if not isinstance(sample, list):
+        return None
     result = []
     for d in sample:
-        r = dict()
-        r["question"] = d["question"]
-        if "options" in d.keys():  
-            r["option"] = d["options"]
-        else:
-            r["option"] = d["option"]
-        result.append(r)
+        if not isinstance(d, dict) or "question" not in d:
+            return None
+        option = d["options"] if "options" in d else d.get("option")
+        if option is None:
+            return None
+        result.append({"question": d["question"], "option": option})
     return result
+
+def parse_questions(data):
+    """解析问诊题回复；解析失败或结构不符时返回模型原文，与其他接口的兜底方式一致"""
+    questions = handle_key_name(parse_markdown_json(data))
+    return questions if questions is not None else data
 
 
 def add_none_option(json_data):
@@ -348,12 +358,7 @@ def single_option(face, tongue, pulse, age, gender):
 4.选项中要有一个表达“该项正常”的选项,但是注意不要有多个这种选项。
 请返回一个list对象, 包含3个dict对象, 其中每个元素代表一组问题和选项, 以json格式输出答案: 
 [{{"question": str类型, 单选题题干, "option": list类型,每个元素是一个选项,共四个元素}}, ]""".format(user_content, age, gender)
-    data = call_llm(service_provider, "qwentTurbo", prompt)
-    x = parse_markdown_json(data)
-    if x != False:
-        return handle_key_name(x)
-    else:
-        return data
+    return parse_questions(call_llm(service_provider, "qwentTurbo", prompt))
     
 def single_option_analyze(single_options, single_answers):
     import logging
@@ -402,12 +407,7 @@ def multi_option(face, tongue, pulse, age, gender):
 5.选项中要有一个表达“该项正常”的选项,但是注意不要有多个这种选项。
 请返回一个list对象, 包含3个dict对象, 其中每个元素代表一组问题和选项, 以json格式输出答案: 
 [{{"question": str类型, 多选题题干, "option": list类型,每个元素是一个选项,共四个元素}}, ]""".format(user_content, age, gender)
-    data = call_llm(service_provider, "qwentTurbo", prompt)
-    x = parse_markdown_json(data)
-    if x != False:
-        return handle_key_name(x)
-    else:
-        return data
+    return parse_questions(call_llm(service_provider, "qwentTurbo", prompt))
     
 def gender_question(face, tongue, pulse, age, gender):
     user_content = assemble_input(None, face, tongue, pulse)
@@ -430,13 +430,7 @@ def gender_question(face, tongue, pulse, age, gender):
 [{{"question": str类型, 单选题题干, "option": list类型,每个元素是一个选项,共四个元素}}, ]""".format(user_content, age, gender, age)
     if int(age)<=12:
         return []
-    else:
-        data = call_llm(service_provider, "qwenTurbo", prompt)
-        x = parse_markdown_json(data)
-        if x != False:
-            return handle_key_name(x)
-        else:
-            return data
+    return parse_questions(call_llm(service_provider, "qwenTurbo", prompt))
 
 def question_generation(face, tongue, pulse, age, gender):
     with concurrent.futures.ThreadPoolExecutor() as executor:
